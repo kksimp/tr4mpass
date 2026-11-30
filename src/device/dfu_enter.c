@@ -1,8 +1,18 @@
 /*
  * dfu_enter.c -- Automated DFU mode entry.
  *
- * Normal mode:    ideviceenterrecovery -> recovery -> guide DFU entry
- * Recovery mode:  guide DFU entry with polling
+ * Three strategies, tried in order:
+ *   1. USB bus reset from recovery (libirecovery) — sometimes triggers
+ *      DFU on checkm8-vulnerable SoCs (A5-A11).
+ *   2. Malformed-image send — iBoot rejects it; on some builds the
+ *      error path drops to DFU instead of staying in recovery.
+ *   3. Interactive guided entry with live countdown + USB polling,
+ *      so the user gets real-time feedback during the button combo.
+ *
+ * None of these strategies touch user data. iBoot and DFU operate in
+ * the boot chain, completely separate from NAND user partitions.
+ *
+ * Normal mode → recovery is handled by ideviceenterrecovery.
  */
 
 #include <stdio.h>
@@ -12,12 +22,25 @@
 #include <time.h>
 
 #include <libusb.h>
+#include <libirecovery.h>
+
 #include "device/dfu_enter.h"
 #include "device/usb_dfu.h"
 #include "util/log.h"
 
-#define DFU_POLL_TIMEOUT  60   /* seconds to wait for DFU appearance */
-#define RECOVERY_TIMEOUT  30   /* seconds to wait for recovery mode */
+#define DFU_POLL_TIMEOUT  60
+#define RECOVERY_TIMEOUT  30
+
+/* Device class for DFU button instructions */
+typedef enum {
+    DFU_BTN_HOME,       /* A5-A9: Power + Home */
+    DFU_BTN_VOLUME,     /* A10+:  Side + Volume Down */
+    DFU_BTN_UNKNOWN
+} dfu_btn_class_t;
+
+/* ------------------------------------------------------------------ */
+/* USB scanning helpers                                                */
+/* ------------------------------------------------------------------ */
 
 int
 dfu_find_recovery_device(void)
@@ -60,7 +83,7 @@ poll_for_dfu(int timeout_sec)
             usb_dfu_close(handle);
             return 0;
         }
-        sleep(1);
+        usleep(250000);  /* 250 ms — fast enough for interactive feedback */
     }
     return -1;
 }
@@ -78,47 +101,275 @@ poll_for_recovery(int timeout_sec)
     return -1;
 }
 
-static void
-print_dfu_instructions(void)
+/* ------------------------------------------------------------------ */
+/* Strategy 1: USB bus reset from recovery via libirecovery            */
+/* ------------------------------------------------------------------ */
+
+static int
+try_usb_reset_dfu(void)
 {
-    printf("\n");
-    printf("=== Enter DFU Mode Now ===\n");
-    printf("\n");
-    printf("  iPhone 8 / X and newer (no Home button):\n");
-    printf("    1. Quick-press Volume Up\n");
-    printf("    2. Quick-press Volume Down\n");
-    printf("    3. Hold Side button until screen goes black\n");
-    printf("    4. Hold Side + Volume Down for 5 seconds\n");
-    printf("    5. Release Side, keep holding Volume Down for 10 seconds\n");
-    printf("\n");
-    printf("  iPhone 7 / 7 Plus:\n");
-    printf("    1. Hold Side + Volume Down for 10 seconds\n");
-    printf("    2. Release Side, keep holding Volume Down for 5 seconds\n");
-    printf("\n");
-    printf("  iPhone 6s and older (Home button):\n");
-    printf("    1. Hold Power + Home for 10 seconds\n");
-    printf("    2. Release Power, keep holding Home for 5 seconds\n");
-    printf("\n");
-    printf("  Screen must be completely black (no Apple logo).\n");
-    printf("  Waiting for DFU device...\n\n");
+    irecv_client_t client = NULL;
+    irecv_error_t err;
+
+    log_info("dfu_enter: strategy 1 — USB bus reset from recovery");
+    printf("[*] Attempting software DFU entry via USB reset...\n");
+
+    err = irecv_open_with_ecid(&client, 0);
+    if (err != IRECV_E_SUCCESS) {
+        log_debug("dfu_enter: irecv_open failed: %s", irecv_strerror(err));
+        return -1;
+    }
+
+    irecv_reset(client);
+    irecv_close(client);
+
+    sleep(3);
+
+    if (poll_for_dfu(5) == 0) {
+        printf("[+] USB reset triggered DFU entry!\n\n");
+        return 0;
+    }
+
+    log_debug("dfu_enter: USB reset did not trigger DFU");
+    return -1;
 }
+
+/* ------------------------------------------------------------------ */
+/* Strategy 2: Malformed image send — iBoot error path may drop to DFU */
+/* ------------------------------------------------------------------ */
+
+static int
+try_bad_image_dfu(void)
+{
+    irecv_client_t client = NULL;
+    irecv_error_t err;
+    unsigned char garbage[64];
+
+    log_info("dfu_enter: strategy 2 — malformed image send");
+    printf("[*] Attempting DFU entry via iBoot image abort...\n");
+
+    /* Wait for recovery to re-enumerate after the USB reset */
+    if (!dfu_find_recovery_device()) {
+        if (poll_for_recovery(8) != 0) {
+            log_debug("dfu_enter: device not in recovery for strategy 2");
+            return -1;
+        }
+    }
+
+    err = irecv_open_with_ecid(&client, 0);
+    if (err != IRECV_E_SUCCESS) {
+        log_debug("dfu_enter: irecv_open failed: %s", irecv_strerror(err));
+        return -1;
+    }
+
+    /*
+     * Send a garbage payload as an "image". iBoot validates the Image4
+     * header, finds it invalid, and enters its error path.  On some
+     * iBoot builds (particularly A10/A11) the error path falls through
+     * to DFU instead of looping back to recovery.  This is safe — no
+     * data is written anywhere.
+     */
+    memset(garbage, 0xAA, sizeof(garbage));
+    irecv_send_buffer(client, garbage, sizeof(garbage), 0);
+
+    /* Follow up with a USB reset to push it over the edge */
+    irecv_reset(client);
+    irecv_close(client);
+
+    sleep(3);
+
+    if (poll_for_dfu(5) == 0) {
+        printf("[+] Image abort triggered DFU entry!\n\n");
+        return 0;
+    }
+
+    log_debug("dfu_enter: bad image did not trigger DFU");
+    return -1;
+}
+
+/* ------------------------------------------------------------------ */
+/* Strategy 3: Interactive guided DFU entry with countdown             */
+/* ------------------------------------------------------------------ */
+
+static dfu_btn_class_t
+detect_button_class(void)
+{
+    irecv_client_t client = NULL;
+    irecv_error_t err;
+    const struct irecv_device_info *info;
+    unsigned int cpid = 0;
+
+    /* Wait for recovery to come back (may have been reset by earlier strategies) */
+    if (!dfu_find_recovery_device())
+        poll_for_recovery(8);
+
+    err = irecv_open_with_ecid(&client, 0);
+    if (err != IRECV_E_SUCCESS)
+        return DFU_BTN_UNKNOWN;
+
+    info = irecv_get_device_info(client);
+    if (info)
+        cpid = info->cpid;
+    irecv_close(client);
+
+    if (cpid == 0)
+        return DFU_BTN_UNKNOWN;
+
+    /* A10 (0x8010) and later use volume buttons; A9 and below use Home */
+    if (cpid >= 0x8010)
+        return DFU_BTN_VOLUME;
+    return DFU_BTN_HOME;
+}
+
+static void
+print_phase(const char *msg __attribute__((unused)),
+            int secs_total, int secs_elapsed)
+{
+    int bar_width = 30;
+    int filled = (secs_elapsed * bar_width) / secs_total;
+    int i;
+
+    if (filled > bar_width) filled = bar_width;
+
+    printf("\r    [");
+    for (i = 0; i < bar_width; i++)
+        printf("%s", i < filled ? "#" : ".");
+    printf("] %d.0s / %d.0s  ", secs_elapsed, secs_total);
+    fflush(stdout);
+}
+
+static int
+guided_dfu_volume_buttons(void)
+{
+    int phase1_secs = 5;
+    int phase2_secs = 10;
+    int s;
+
+    printf("\n");
+    printf("=== Guided DFU Entry (iPhone 7 / 8 / X) ===\n\n");
+    printf("  Get ready. Follow the timing below exactly.\n\n");
+
+    /* Phase 1: Both buttons */
+    printf("  >>> Hold  SIDE + VOLUME DOWN  now! <<<\n");
+    for (s = 0; s <= phase1_secs; s++) {
+        if (poll_for_dfu(0) == 0)
+            return 0;
+        print_phase("hold both", phase1_secs, s);
+        if (s < phase1_secs)
+            sleep(1);
+    }
+    printf("\n\n");
+
+    /* Phase 2: Release Side, keep Volume Down */
+    printf("  >>> Release SIDE — keep holding VOLUME DOWN <<<\n");
+    for (s = 0; s <= phase2_secs; s++) {
+        if (poll_for_dfu(0) == 0)
+            return 0;
+        print_phase("vol down only", phase2_secs, s);
+        if (s < phase2_secs)
+            sleep(1);
+    }
+    printf("\n\n");
+
+    return -1;
+}
+
+static int
+guided_dfu_home_button(void)
+{
+    int phase1_secs = 10;
+    int phase2_secs = 8;
+    int s;
+
+    printf("\n");
+    printf("=== Guided DFU Entry (iPhone 6s and older) ===\n\n");
+    printf("  Get ready. Follow the timing below exactly.\n\n");
+
+    /* Phase 1: Both buttons */
+    printf("  >>> Hold  POWER + HOME  now! <<<\n");
+    for (s = 0; s <= phase1_secs; s++) {
+        if (poll_for_dfu(0) == 0)
+            return 0;
+        print_phase("hold both", phase1_secs, s);
+        if (s < phase1_secs)
+            sleep(1);
+    }
+    printf("\n\n");
+
+    /* Phase 2: Release Power, keep Home */
+    printf("  >>> Release POWER — keep holding HOME <<<\n");
+    for (s = 0; s <= phase2_secs; s++) {
+        if (poll_for_dfu(0) == 0)
+            return 0;
+        print_phase("home only", phase2_secs, s);
+        if (s < phase2_secs)
+            sleep(1);
+    }
+    printf("\n\n");
+
+    return -1;
+}
+
+static int
+try_guided_dfu_entry(void)
+{
+    int attempt;
+    dfu_btn_class_t btn = detect_button_class();
+
+    log_info("dfu_enter: strategy 3 — interactive guided entry (btn=%d)", btn);
+
+    for (attempt = 0; attempt < 3; attempt++) {
+        int rc;
+
+        if (attempt > 0) {
+            printf("[*] Attempt %d/3 — let's try again.\n", attempt + 1);
+            printf("[*] Make sure the screen is OFF (hold Side to power off first).\n\n");
+            sleep(3);
+        }
+
+        if (btn == DFU_BTN_HOME)
+            rc = guided_dfu_home_button();
+        else
+            rc = guided_dfu_volume_buttons();
+
+        if (rc == 0) {
+            printf("[+] DFU device detected!\n\n");
+            return 0;
+        }
+
+        printf("[-] DFU not detected.");
+        if (attempt < 2) {
+            printf(" If you saw the Apple logo, you held too long.\n");
+            printf("    The screen must stay completely BLACK.\n\n");
+        } else {
+            printf("\n");
+        }
+    }
+
+    return -1;
+}
+
+/* ------------------------------------------------------------------ */
+/* Public API                                                          */
+/* ------------------------------------------------------------------ */
 
 int
 dfu_enter_from_recovery(void)
 {
-    log_info("dfu_enter: device is in recovery mode, guiding to DFU");
+    log_info("dfu_enter: device in recovery mode — attempting DFU entry");
 
-    print_dfu_instructions();
-
-    if (poll_for_dfu(DFU_POLL_TIMEOUT) == 0) {
-        log_info("dfu_enter: DFU device detected");
-        printf("[+] Device entered DFU mode.\n\n");
+    /* Strategy 1: USB bus reset */
+    if (try_usb_reset_dfu() == 0)
         return 0;
-    }
 
-    log_error("dfu_enter: DFU device not detected within %ds", DFU_POLL_TIMEOUT);
-    printf("[-] Timed out waiting for DFU mode. Try again.\n");
-    return -1;
+    /* Strategy 2: Malformed image to crash iBoot into DFU */
+    if (try_bad_image_dfu() == 0)
+        return 0;
+
+    /* Strategy 3: Interactive guided entry with countdown */
+    printf("\n[*] Software methods didn't trigger DFU on this device.\n");
+    printf("[*] Starting guided DFU entry — follow the countdown.\n");
+    return try_guided_dfu_entry();
 }
 
 int
@@ -171,7 +422,7 @@ dfu_enter_from_normal(device_info_t *dev)
         return -1;
     }
 
-    log_info("dfu_enter: device in recovery mode, now guide to DFU");
+    log_info("dfu_enter: device in recovery mode — starting DFU entry");
     sleep(2);
 
     return dfu_enter_from_recovery();
