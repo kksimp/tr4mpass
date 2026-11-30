@@ -4,7 +4,6 @@
   <a href="https://x.com/tr4m0ryp"><img alt="Follow on X" src="https://img.shields.io/badge/X-@tr4m0ryp-000000?logo=x&logoColor=white"></a>
 </p>
 
-# New improved version will be released soon
 Free, open-source tool that removes iCloud activation lock from iPhones and iPads. Runs locally on your computer -- no servers, no payments, no accounts needed. Just plug in your device and run.
 
 **Supports iOS 12 through 26.1 | iPhone 5s through iPhone 15 Pro**
@@ -13,12 +12,37 @@ Free, open-source tool that removes iCloud activation lock from iPhones and iPad
 
 ---
 
+## How It Picks the Right Bypass
+
+tr4mpass automatically detects your device and selects the correct bypass path. You don't need to know which method to use -- it figures it out:
+
+1. **Device detection** -- When your device is in DFU mode, tr4mpass reads the CPID (Chip ID) from the USB descriptor to identify the exact chip (A7, A8, A9, ... A17).
+2. **Chip database lookup** -- The CPID is matched against a built-in database of every supported Apple chip with its exploit compatibility.
+3. **Path selection** -- Based on the chip:
+   - **A5-A11** (checkm8-vulnerable) -> **Path A** -- palera1n jailbreak + mobileactivationd replacement
+   - **A12+** (not checkm8-vulnerable) -> **Path B** -- DFU identity manipulation + session activation protocol
+4. **iOS version handling** -- When the device is in normal mode, tr4mpass queries the iOS version via lockdownd. The deletescript cleanup adapts to the specific iOS version to remove the correct Setup.app files.
+
+You can also force a specific path with `--force-path-a` or `--force-path-b`, or use `--detect-only` to just identify your device without running anything.
+
+### iOS Version Compatibility
+
+| iOS Version | Path A (A5-A11) | Path B (A12+) | Notes |
+|-------------|-----------------|---------------|-------|
+| 12.0 - 14.8 | Yes | Yes | Full support |
+| 15.0 - 16.7 | Yes | Yes | Full support |
+| 17.0 - 18.x | Yes | Yes | CoreTrust changes may affect persistence |
+| 19.0 - 26.1 | Yes | Yes | Full support |
+| 26.2+ | No | No | Apple hardened activation -- see [26.3-vulnerability.md](26.3-vulnerability.md) |
+
+---
+
 ## How to Use
 
 ### 1. Download
 
 ```bash
-git clone https://github.com/tr4m0ryp/tr4mpass.git
+git clone https://github.com/kksimp/tr4mpass.git
 cd tr4mpass
 ```
 
@@ -31,7 +55,8 @@ cd tr4mpass
 That's it. The script will:
 - Install everything needed (works on macOS, Linux, and Windows via WSL)
 - Build the tool automatically
-- Detect your device when you plug it in
+- Detect your device and identify its chip
+- Auto-select the correct bypass path (A or B)
 - Guide you into DFU mode step by step
 - Run the bypass
 - Tell you when it's done
@@ -62,49 +87,49 @@ The script will walk you through this, but here's the short version:
 
 ### iPhone
 
-| Device | Chip | Bypass Method | Signal Preserved |
-|--------|------|---------------|------------------|
-| iPhone 5s | A7 | Path A (checkm8) | No (WiFi only) |
-| iPhone 6 / 6 Plus | A8 | Path A (checkm8) | No (WiFi only) |
-| iPhone 6s / 6s Plus | A9 | Path A (checkm8) | Yes |
-| iPhone SE (1st gen) | A9 | Path A (checkm8) | Yes |
-| iPhone 7 / 7 Plus | A10 | Path A (checkm8) | Yes |
-| iPhone 8 / 8 Plus | A11 | Path A (checkm8) | Yes |
-| iPhone X | A11 | Path A (checkm8) | Yes |
-| iPhone XR | A12 | Path B (session) | Yes |
-| iPhone XS / XS Max | A12 | Path B (session) | Yes |
-| iPhone 11 / Pro / Pro Max | A13 | Path B (session) | Yes |
-| iPhone SE (2nd gen) | A13 | Path B (session) | Yes |
-| iPhone 12 / Mini / Pro / Pro Max | A14 | Path B (session) | Yes |
-| iPhone 13 / Mini / Pro / Pro Max | A15 | Path B (session) | Yes |
-| iPhone SE (3rd gen) | A15 | Path B (session) | Yes |
-| iPhone 14 / Plus | A15 | Path B (session) | Yes |
-| iPhone 14 Pro / Pro Max | A16 | Path B (session) | Yes |
-| iPhone 15 / Plus | A16 | Path B (session) | Yes |
-| iPhone 15 Pro / Pro Max | A17 | Path B (session) | Yes |
+| Device | Chip | CPID | Auto-Selected Path | Max iOS | Signal |
+|--------|------|------|--------------------|---------|--------|
+| iPhone 5s | A7 | 0x8947 | Path A (palera1n) | 26.1 | WiFi only |
+| iPhone 6 / 6 Plus | A8 | 0x8960 | Path A (palera1n) | 26.1 | WiFi only |
+| iPhone 6s / 6s Plus | A9 | 0x8003 | Path A (palera1n) | 26.1 | Yes |
+| iPhone SE (1st gen) | A9 | 0x8003 | Path A (palera1n) | 26.1 | Yes |
+| iPhone 7 / 7 Plus | A10 | 0x8010 | Path A (palera1n) | 26.1 | Yes |
+| iPhone 8 / 8 Plus | A11 | 0x8015 | Path A (palera1n) | 26.1 | Yes |
+| iPhone X | A11 | 0x8015 | Path A (palera1n) | 26.1 | Yes |
+| iPhone XR | A12 | 0x8020 | Path B (session) | 26.1 | Yes |
+| iPhone XS / XS Max | A12 | 0x8020 | Path B (session) | 26.1 | Yes |
+| iPhone 11 / Pro / Pro Max | A13 | 0x8030 | Path B (session) | 26.1 | Yes |
+| iPhone SE (2nd gen) | A13 | 0x8030 | Path B (session) | 26.1 | Yes |
+| iPhone 12 / Mini / Pro / Pro Max | A14 | 0x8101 | Path B (session) | 26.1 | Yes |
+| iPhone 13 / Mini / Pro / Pro Max | A15 | 0x8110 | Path B (session) | 26.1 | Yes |
+| iPhone SE (3rd gen) | A15 | 0x8110 | Path B (session) | 26.1 | Yes |
+| iPhone 14 / Plus | A15 | 0x8110 | Path B (session) | 26.1 | Yes |
+| iPhone 14 Pro / Pro Max | A16 | 0x8120 | Path B (session) | 26.1 | Yes |
+| iPhone 15 / Plus | A16 | 0x8120 | Path B (session) | 26.1 | Yes |
+| iPhone 15 Pro / Pro Max | A17 | 0x8130 | Path B (session) | 26.1 | Yes |
 
 ### iPad
 
-| Device | Chip | Bypass Method |
-|--------|------|---------------|
-| iPad Air | A7 | Path A (checkm8) |
-| iPad Air 2 | A8X | Path A (checkm8) |
-| iPad mini 4 | A8 | Path A (checkm8) |
-| iPad Pro (1st gen) | A9X | Path A (checkm8) |
-| iPad (5th-7th gen) | A9-A10 | Path A (checkm8) |
-| iPad Pro (2nd gen) | A10X | Path A (checkm8) |
+| Device | Chip | Auto-Selected Path |
+|--------|------|--------------------|
+| iPad Air | A7 | Path A (palera1n) |
+| iPad Air 2 | A8X | Path A (palera1n) |
+| iPad mini 4 | A8 | Path A (palera1n) |
+| iPad Pro (1st gen) | A9X | Path A (palera1n) |
+| iPad (5th-7th gen) | A9-A10 | Path A (palera1n) |
+| iPad Pro (2nd gen) | A10X | Path A (palera1n) |
 | iPad Pro (3rd/4th gen) | A12/A12Z | Path B (session) |
 | iPad Air (4th/5th gen) | A14/M1 | Path B (session) |
 | iPad Pro (5th/6th gen) | M1/M2 | Path B (session) |
 
 ### Other
 
-| Device | Chip | Bypass Method |
-|--------|------|---------------|
-| iPod touch (6th gen) | A8 | Path A (checkm8) |
-| iPod touch (7th gen) | A10 | Path A (checkm8) |
-| Apple TV 4K (1st gen) | A10X | Path A (checkm8) |
-| Apple Watch Series 1-3 | S1P/S3 | Path A (checkm8) |
+| Device | Chip | Auto-Selected Path |
+|--------|------|--------------------|
+| iPod touch (6th gen) | A8 | Path A (palera1n) |
+| iPod touch (7th gen) | A10 | Path A (palera1n) |
+| Apple TV 4K (1st gen) | A10X | Path A (palera1n) |
+| Apple Watch Series 1-3 | S1P/S3 | Path A (palera1n) |
 
 ---
 
@@ -130,8 +155,12 @@ make
 ./tr4mpass --verbose
 
 # Force a specific bypass path
-./tr4mpass --force-path-a    # checkm8 (A5-A11 devices)
+./tr4mpass --force-path-a    # palera1n + checkm8 (A5-A11 devices)
 ./tr4mpass --force-path-b    # session activation (A12+ devices)
+
+# Path A: use rootful mode (writable rootfs via fakefs)
+# Default is rootless (jailbreak binaries under /var/jb)
+./tr4mpass --force-path-a --rootful
 
 # Preview what would happen without doing it
 ./tr4mpass --dry-run
@@ -191,14 +220,14 @@ Then open a WSL terminal and follow the Linux instructions.
 
 ## How It Works (Technical)
 
-tr4mpass has two bypass paths, selected automatically based on your device's chip:
+tr4mpass has two bypass paths, selected automatically based on your device's chip (see [How It Picks the Right Bypass](#how-it-picks-the-right-bypass)):
 
 ### Path A -- palera1n + checkm8 (A5 through A11)
 
-Uses [palera1n](https://github.com/palera1n/palera1n) to exploit a permanent hardware vulnerability in the BootROM (checkm8). palera1n handles the exploit, PongoOS, kernel patching, and rootful boot. tr4mpass then replaces mobileactivationd and injects the activation record on the jailbroken device.
+Uses [palera1n](https://github.com/palera1n/palera1n) to exploit a permanent hardware vulnerability in the BootROM (checkm8). palera1n handles the exploit, PongoOS, and kernel patching. By default, palera1n boots rootless (jailbreak binaries live under `/var/jb`, system partition untouched). You can switch to rootful mode with `--rootful` if needed (writable rootfs via fakefs). tr4mpass then replaces mobileactivationd and injects the activation record on the jailbroken device.
 
 ```
-DFU Mode -> palera1n (checkm8 + PongoOS + rootful boot)
+DFU Mode -> palera1n (checkm8 + PongoOS + boot)
 -> replace mobileactivationd -> inject activation record
 -> cleanup Setup.app -> verify
 ```

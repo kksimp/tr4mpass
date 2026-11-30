@@ -6,7 +6,11 @@
  *   - checkm8 BootROM exploit
  *   - PongoOS upload
  *   - Kernel patchfinder
- *   - Rootful boot with writable rootfs
+ *   - Rootless (default) or rootful boot
+ *
+ * Default is rootless: jailbreak binaries under /var/jb, system
+ * partition untouched.  Pass --rootful or set TR4MPASS_ROOTFUL=1
+ * for rootful mode (writable rootfs via fakefs).
  *
  * After palera1n boots the device, SSH is available on device port 44
  * (dropbear) via iproxy tunneling.
@@ -27,9 +31,11 @@ const char *palera1n_find(void);
 /*
  * palera1n_jailbreak -- Run palera1n to jailbreak the device.
  *
- * Executes palera1n in rootful CLI mode.  If fakefs has not been set
- * up yet, runs --setup-fakefs first, waits for reboot, then boots
- * rootful.  Blocks until the device has booted into jailbroken iOS.
+ * Default: rootless (--cli only).  With TR4MPASS_ROOTFUL=1 (set by
+ * the --rootful CLI flag): rootful with fakefs.  If fakefs has not
+ * been set up yet, runs --setup-fakefs first, waits for reboot, then
+ * boots rootful.  Blocks until the device has booted into jailbroken
+ * iOS.
  *
  * Returns 0 on success, -1 on failure.
  */

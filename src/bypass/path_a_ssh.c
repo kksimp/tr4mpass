@@ -1,13 +1,11 @@
 /*
  * path_a_ssh.c -- SSH/SCP jailbreak layer for Path A.
  *
- * After palera1n boots the device into rootful jailbroken iOS, SSH is
- * available on port 44 (dropbear), tunneled via iproxy to localhost.
+ * After palera1n boots the device, SSH is available on port 44
+ * (dropbear), tunneled via iproxy to localhost.
  *
- * Since palera1n already handles kernel patching and rootfs is writable
- * via fakefs, this module only needs to replace mobileactivationd.
- * The mount and AMFI-patch steps that the old ramdisk path required
- * are no longer needed.
+ * Rootful (--rootful): mobileactivationd at /usr/libexec/, backed up.
+ * Rootless (default):  patched binary at /var/jb/usr/libexec/.
  *
  * The low-level libssh2 plumbing lives in path_a_ssh_helpers.c.
  */
@@ -24,14 +22,25 @@
 #include <sys/types.h>
 
 /*
- * palera1n rootful: device boots into the real OS, so paths are at /
- * (not /mnt1 as in the old ramdisk approach).
+ * Rootful: mobileactivationd lives at /usr/libexec/mobileactivationd
+ * Rootless: jailbreak binaries go under /var/jb, so the override
+ *           lives at /var/jb/usr/libexec/mobileactivationd
  */
-#define MAD_REMOTE_PATH   "/usr/libexec/mobileactivationd"
-#define MAD_BACKUP_CMD    "cp " MAD_REMOTE_PATH " " MAD_REMOTE_PATH ".bak"
-#define MAD_CHMOD_CMD     "chmod 755 " MAD_REMOTE_PATH
-#define MAD_CHOWN_CMD     "chown 0:0 " MAD_REMOTE_PATH
-#define MAD_VERIFY_CMD    "stat -f '%Lp %Su:%Sg' " MAD_REMOTE_PATH
+#define MAD_PATH_ROOTFUL   "/usr/libexec/mobileactivationd"
+#define MAD_PATH_ROOTLESS  "/var/jb/usr/libexec/mobileactivationd"
+
+static int
+is_rootful_mode(void)
+{
+    const char *v = getenv("TR4MPASS_ROOTFUL");
+    return (v && v[0] == '1');
+}
+
+static const char *
+mad_remote_path(void)
+{
+    return is_rootful_mode() ? MAD_PATH_ROOTFUL : MAD_PATH_ROOTLESS;
+}
 
 static const char *
 env_or(const char *key, const char *fallback)
@@ -115,10 +124,13 @@ path_a_jailbreak(device_info_t *dev)
     run_optional(sess, "rw-check", "touch /tmp/.tr4mpass_rw_check && rm -f /tmp/.tr4mpass_rw_check");
 
     /* Verify mobileactivationd exists on disk */
-    if (run_required(sess, "verify-mad",
-                     "ls -la " MAD_REMOTE_PATH) != 0) {
-        ssh_close(sess);
-        return -1;
+    {
+        char ls_cmd[256];
+        snprintf(ls_cmd, sizeof(ls_cmd), "ls -la %s", mad_remote_path());
+        if (run_required(sess, "verify-mad", ls_cmd) != 0) {
+            ssh_close(sess);
+            return -1;
+        }
     }
 
     ssh_close(sess);
@@ -163,26 +175,39 @@ path_a_replace_mobileactivationd(device_info_t *dev)
         return -1;
     }
 
-    if (run_required(sess, "backup-mad", MAD_BACKUP_CMD) != 0)
-        goto done;
-
-    log_info("path_a_ssh: SCP upload '%s' -> '%s'", patched, MAD_REMOTE_PATH);
-    if (ssh_scp_upload(sess, patched, MAD_REMOTE_PATH, 0755) != 0) {
-        log_error("path_a_ssh: SCP upload of patched mad failed");
-        goto done;
-    }
-
-    if (run_required(sess, "chmod-mad", MAD_CHMOD_CMD) != 0)
-        goto done;
-    if (run_required(sess, "chown-mad", MAD_CHOWN_CMD) != 0)
-        goto done;
-
-    /* Kill running mobileactivationd so the patched binary takes over */
-    run_optional(sess, "kill-mad", "killall mobileactivationd");
-
     {
+        const char *rpath = mad_remote_path();
+        char backup_cmd[512], chmod_cmd[512], chown_cmd[512], verify_cmd[512];
+
+        snprintf(backup_cmd, sizeof(backup_cmd), "cp %s %s.bak", rpath, rpath);
+        snprintf(chmod_cmd,  sizeof(chmod_cmd),  "chmod 755 %s", rpath);
+        snprintf(chown_cmd,  sizeof(chown_cmd),  "chown 0:0 %s", rpath);
+        snprintf(verify_cmd, sizeof(verify_cmd),
+                 "stat -f '%%Lp %%Su:%%Sg' %s", rpath);
+
+        if (is_rootful_mode()) {
+            if (run_required(sess, "backup-mad", backup_cmd) != 0)
+                goto done;
+        } else {
+            run_optional(sess, "mkdir-jb",
+                         "mkdir -p /var/jb/usr/libexec");
+        }
+
+        log_info("path_a_ssh: SCP upload '%s' -> '%s'", patched, rpath);
+        if (ssh_scp_upload(sess, patched, rpath, 0755) != 0) {
+            log_error("path_a_ssh: SCP upload of patched mad failed");
+            goto done;
+        }
+
+        if (run_required(sess, "chmod-mad", chmod_cmd) != 0)
+            goto done;
+        if (run_required(sess, "chown-mad", chown_cmd) != 0)
+            goto done;
+
+        run_optional(sess, "kill-mad", "killall mobileactivationd");
+
         int exit_code = -1;
-        if (ssh_exec(sess, MAD_VERIFY_CMD, &exit_code,
+        if (ssh_exec(sess, verify_cmd, &exit_code,
                      verify_buf, sizeof(verify_buf)) != 0) {
             log_error("path_a_ssh: verify stat failed (transport)");
             goto done;

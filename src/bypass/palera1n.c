@@ -2,8 +2,12 @@
  * palera1n.c -- palera1n jailbreak wrapper for Path A.
  *
  * Shells out to the palera1n binary for the checkm8 exploit, PongoOS,
- * kernel patching, and rootful boot.  After palera1n finishes, starts
- * an iproxy tunnel so the SSH-based activation bypass can proceed.
+ * and kernel patching.  Default is rootless (jailbreak binaries under
+ * /var/jb, system partition untouched).  Pass --rootful or set
+ * TR4MPASS_ROOTFUL=1 for rootful mode (writable rootfs via fakefs).
+ *
+ * After palera1n finishes, starts an iproxy tunnel so the SSH-based
+ * activation bypass can proceed.
  */
 
 #include <errno.h>
@@ -245,28 +249,46 @@ palera1n_stop_iproxy(void)
 /* Main jailbreak entry point                                          */
 /* ------------------------------------------------------------------ */
 
-int
-palera1n_jailbreak(device_info_t *dev)
+static int
+is_rootful_mode(void)
 {
-    const char *binary;
+    const char *v = getenv("TR4MPASS_ROOTFUL");
+    return (v && v[0] == '1');
+}
+
+static int
+wait_dfu_reentry(void)
+{
+    int dfu_wait;
+    for (dfu_wait = 0; dfu_wait < 120; dfu_wait += 3) {
+        FILE *fp = popen(
+            "irecovery -q 2>/dev/null | grep -q '^MODE: DFU'",
+            "r");
+        if (fp) {
+            int rc = pclose(fp);
+            if (WIFEXITED(rc) && WEXITSTATUS(rc) == 0) {
+                log_info("palera1n: device re-entered DFU");
+                return 0;
+            }
+        }
+        if (dfu_wait >= 117) {
+            log_error("palera1n: DFU re-entry timeout");
+            return -1;
+        }
+        sleep(3);
+    }
+    return -1;
+}
+
+static int
+jailbreak_rootful(const char *binary)
+{
     int ret;
 
-    (void)dev; /* device info passed for logging; palera1n finds its own */
-
-    binary = palera1n_find();
-    if (!binary)
-        return -1;
-
-    /*
-     * Attempt rootful boot first.  If fakefs has not been created yet,
-     * palera1n exits non-zero; we then run --setup-fakefs and retry.
-     */
-    {
-        const char *argv_boot[] = {
-            binary, "--rootful", "--cli", NULL
-        };
-        ret = run_palera1n(binary, argv_boot);
-    }
+    const char *argv_boot[] = {
+        binary, "--rootful", "--cli", NULL
+    };
+    ret = run_palera1n(binary, argv_boot);
 
     if (ret != 0) {
         log_info("palera1n: rootful boot failed (ret=%d), "
@@ -281,39 +303,14 @@ palera1n_jailbreak(device_info_t *dev)
             return -1;
         }
 
-        /*
-         * After fakefs setup the device reboots.  Wait for it to
-         * come back, then the user must re-enter DFU mode for the
-         * actual rootful boot.
-         */
         log_info("palera1n: fakefs created, device will reboot");
         log_info("palera1n: >>> Please put the device back into DFU "
                  "mode <<<");
         sleep(10);
 
-        /* Wait for DFU re-entry (poll for USB DFU device) */
-        {
-            int dfu_wait;
-            for (dfu_wait = 0; dfu_wait < 120; dfu_wait += 3) {
-                FILE *fp = popen(
-                    "irecovery -q 2>/dev/null | grep -q '^MODE: DFU'",
-                    "r");
-                if (fp) {
-                    int rc = pclose(fp);
-                    if (WIFEXITED(rc) && WEXITSTATUS(rc) == 0) {
-                        log_info("palera1n: device re-entered DFU");
-                        break;
-                    }
-                }
-                if (dfu_wait >= 117) {
-                    log_error("palera1n: DFU re-entry timeout");
-                    return -1;
-                }
-                sleep(3);
-            }
-        }
+        if (wait_dfu_reentry() != 0)
+            return -1;
 
-        /* Second attempt: rootful boot with existing fakefs */
         const char *argv_boot2[] = {
             binary, "--rootful", "--cli", NULL
         };
@@ -324,6 +321,43 @@ palera1n_jailbreak(device_info_t *dev)
             return -1;
         }
     }
+
+    return 0;
+}
+
+static int
+jailbreak_rootless(const char *binary)
+{
+    const char *argv_boot[] = {
+        binary, "--cli", NULL
+    };
+    int ret = run_palera1n(binary, argv_boot);
+    if (ret != 0) {
+        log_error("palera1n: rootless boot failed (ret=%d)", ret);
+        return -1;
+    }
+    return 0;
+}
+
+int
+palera1n_jailbreak(device_info_t *dev)
+{
+    const char *binary;
+    int rootful;
+    int ret;
+
+    (void)dev;
+
+    binary = palera1n_find();
+    if (!binary)
+        return -1;
+
+    rootful = is_rootful_mode();
+    log_info("palera1n: mode = %s", rootful ? "rootful" : "rootless");
+
+    ret = rootful ? jailbreak_rootful(binary) : jailbreak_rootless(binary);
+    if (ret != 0)
+        return -1;
 
     /* Wait for the device to boot into jailbroken iOS */
     if (palera1n_wait_boot(PALERA1N_BOOT_TIMEOUT) != 0) {
@@ -355,6 +389,7 @@ palera1n_jailbreak(device_info_t *dev)
         }
     }
 
-    log_info("palera1n: device jailbroken and SSH ready");
+    log_info("palera1n: device jailbroken and SSH ready (%s)",
+             rootful ? "rootful" : "rootless");
     return 0;
 }

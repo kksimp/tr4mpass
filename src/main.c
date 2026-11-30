@@ -27,6 +27,7 @@ typedef struct {
     int probe_albert;
     int force_path_a;
     int force_path_b;
+    int rootful;
     uint32_t cpid_override;
     uint64_t ecid_override;
     int has_cpid_override;
@@ -52,6 +53,7 @@ static void print_usage(const char *prog)
            "      --probe-albert     Dump IngestBody fields + drmHandshake only\n"
            "  -a, --force-path-a     Force Path A (checkm8, A5-A11)\n"
            "  -b, --force-path-b     Force Path B (identity, A12+)\n"
+           "      --rootful          Path A: rootful jailbreak (default: rootless)\n"
            "      --cpid <hex>       Override CPID (e.g. --cpid 0x8960)\n"
            "      --ecid <hex>       Override ECID (e.g. --ecid 0x1F70CB1331C)\n"
            "  -h, --help             Show this help message\n\n",
@@ -66,6 +68,7 @@ static int parse_args(int argc, char *argv[], cli_opts_t *opts)
         OPT_ECID          = 257,
         OPT_ACTIVATE_ONLY = 258,
         OPT_PROBE_ALBERT  = 259,
+        OPT_ROOTFUL       = 260,
     };
 
     static const struct option longopts[] = {
@@ -76,6 +79,7 @@ static int parse_args(int argc, char *argv[], cli_opts_t *opts)
         { "probe-albert",   no_argument,       NULL, OPT_PROBE_ALBERT  },
         { "force-path-a",   no_argument,       NULL, 'a' },
         { "force-path-b",   no_argument,       NULL, 'b' },
+        { "rootful",        no_argument,       NULL, OPT_ROOTFUL },
         { "cpid",           required_argument, NULL, OPT_CPID },
         { "ecid",           required_argument, NULL, OPT_ECID },
         { "help",           no_argument,       NULL, 'h' },
@@ -102,6 +106,8 @@ static int parse_args(int argc, char *argv[], cli_opts_t *opts)
                   opts->activate_only  = 1; break;
         case OPT_PROBE_ALBERT:
                   opts->probe_albert   = 1; break;
+        case OPT_ROOTFUL:
+                  opts->rootful        = 1; break;
         case 'a': opts->force_path_a   = 1; break;
         case 'b': opts->force_path_b   = 1; break;
         case OPT_CPID:
@@ -371,6 +377,9 @@ ao_done:
         cleanup(&dev);
         return arc < 0 ? 1 : arc;
     }
+
+    if (opts.rootful)
+        setenv("TR4MPASS_ROOTFUL", "1", 1);
 
     register_modules();
     bypass_list();
