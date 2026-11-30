@@ -22,8 +22,9 @@ msg_warn() { printf "${YELLOW}[!]${RESET} %s\n" "$1"; }
 print_banner() {
     printf "${BOLD}"
     echo "========================================"
-    echo "  tr4mpass v0.2.0"
+    echo "  tr4mpass v0.3.0"
     echo "  Activation lock bypass research tool"
+    echo "  (powered by palera1n)"
     echo "========================================"
     printf "${RESET}\n"
 }
@@ -111,6 +112,65 @@ install_deps_macos() {
     msg_ok "Homebrew dependencies installed."
 }
 
+# ------------------------------------------------------------------ #
+# palera1n dependency                                                 #
+# ------------------------------------------------------------------ #
+
+check_palera1n() {
+    if command -v palera1n >/dev/null 2>&1; then
+        local ver
+        ver="$(palera1n --version 2>&1 | head -n1 || true)"
+        msg_ok "palera1n found: $ver"
+        return 0
+    fi
+    if [ -x /usr/local/bin/palera1n ]; then
+        msg_ok "palera1n found: /usr/local/bin/palera1n"
+        return 0
+    fi
+    return 1
+}
+
+install_palera1n() {
+    msg_warn "palera1n is required for Path A (A5-A11) bypass."
+    echo ""
+    echo "  Install palera1n from: https://github.com/palera1n/palera1n/releases"
+    echo ""
+    case "$DETECTED_OS" in
+        macos)
+            echo "  macOS (Apple Silicon):"
+            echo "    curl -sL https://github.com/palera1n/palera1n/releases/latest/download/palera1n-macos-arm64 -o /usr/local/bin/palera1n"
+            echo "    chmod +x /usr/local/bin/palera1n"
+            echo ""
+            echo "  macOS (Intel):"
+            echo "    curl -sL https://github.com/palera1n/palera1n/releases/latest/download/palera1n-macos-x86_64 -o /usr/local/bin/palera1n"
+            echo "    chmod +x /usr/local/bin/palera1n"
+            ;;
+        linux|wsl)
+            echo "  Linux (x86_64):"
+            echo "    sudo curl -sL https://github.com/palera1n/palera1n/releases/latest/download/palera1n-linux-x86_64 -o /usr/local/bin/palera1n"
+            echo "    sudo chmod +x /usr/local/bin/palera1n"
+            echo ""
+            echo "  Linux (arm64):"
+            echo "    sudo curl -sL https://github.com/palera1n/palera1n/releases/latest/download/palera1n-linux-arm64 -o /usr/local/bin/palera1n"
+            echo "    sudo chmod +x /usr/local/bin/palera1n"
+            ;;
+    esac
+    echo ""
+}
+
+check_iproxy() {
+    if command -v iproxy >/dev/null 2>&1; then
+        return 0
+    fi
+    msg_warn "iproxy not found (needed for SSH over USB after jailbreak)."
+    msg_info "It is typically installed with libimobiledevice or usbmuxd."
+    case "$DETECTED_OS" in
+        macos)  msg_info "  brew install libusbmuxd" ;;
+        linux|wsl) msg_info "  sudo apt install libusbmuxd-tools  # or equivalent" ;;
+    esac
+    return 1
+}
+
 # openssl and curl are keg-only under Homebrew; their .pc files never
 # land on the default pkg-config search path. Prepend the two prefixes
 # so pkg-config can find libcrypto and libcurl without editing the
@@ -126,6 +186,16 @@ macos_prep_pkgconfig() {
     [ -n "$curl_prefix" ] && extra="${extra:+${extra}:}${curl_prefix}/lib/pkgconfig"
     if [ -n "$extra" ]; then
         export PKG_CONFIG_PATH="${extra}${PKG_CONFIG_PATH:+:${PKG_CONFIG_PATH}}"
+    fi
+
+    # Ensure the Homebrew include root is visible to the compiler.
+    # Without this, headers like <libusb-1.0/libusb.h> fail to resolve
+    # even though pkg-config finds the .pc file (the .pc only adds the
+    # library-specific subdir, not the parent include dir).
+    local brew_prefix
+    brew_prefix="$(brew --prefix 2>/dev/null || true)"
+    if [ -n "$brew_prefix" ] && [ -d "$brew_prefix/include" ]; then
+        export CPATH="${brew_prefix}/include${CPATH:+:${CPATH}}"
     fi
 }
 
@@ -235,13 +305,24 @@ install_deps() {
     if [ ${#MISSING_DEPS[@]} -gt 0 ]; then
         msg_err "Still missing after install: ${MISSING_DEPS[*]}"
         msg_info "Please install them manually and re-run this script."
-        msg_info "  libssh2 is required for Phase 2C SSH jailbreak delivery."
+        msg_info "  libssh2 is required for SSH jailbreak delivery."
         msg_info "  libcurl is required for Albert activation server calls."
         msg_info "  If either was just installed, re-running should pick it up."
         exit 1
     fi
 
-    msg_ok "All dependencies verified."
+    msg_ok "All build dependencies verified."
+
+    # palera1n is required for Path A (A5-A11 devices)
+    if ! check_palera1n; then
+        install_palera1n
+        msg_warn "palera1n is not installed. Path A bypass will not work."
+        msg_info "Path B (A12+ session bypass) does not require palera1n."
+        msg_info "Install palera1n using the instructions above, then re-run."
+    fi
+
+    # iproxy is needed to tunnel SSH after palera1n jailbreak
+    check_iproxy || true
 }
 
 # ------------------------------------------------------------------ #

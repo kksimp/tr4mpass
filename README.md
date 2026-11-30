@@ -36,7 +36,7 @@ That's it. The script will:
 - Run the bypass
 - Tell you when it's done
 
-> **Best results for A5-A11/checkm8:** use native Linux (including Kali) or macOS with direct USB access. WSL + usbipd can miss checkm8 timing windows.
+> **A5-A11 devices require [palera1n](https://github.com/palera1n/palera1n).** Install it before running. Best results on native Linux or macOS with direct USB access.
 
 ### 3. Put Your Device in DFU Mode
 
@@ -141,7 +141,9 @@ make
 <summary>Manual dependency install -- macOS</summary>
 
 ```bash
-brew install libimobiledevice libirecovery libusb libplist openssl pkg-config
+brew install libimobiledevice libirecovery libusb libplist openssl pkg-config libssh2
+# For A5-A11 devices, also install palera1n:
+# https://github.com/palera1n/palera1n/releases
 ```
 
 </details>
@@ -191,13 +193,14 @@ Then open a WSL terminal and follow the Linux instructions.
 
 tr4mpass has two bypass paths, selected automatically based on your device's chip:
 
-### Path A -- checkm8 (A5 through A11)
+### Path A -- palera1n + checkm8 (A5 through A11)
 
-Uses a permanent hardware vulnerability in the BootROM (the very first code that runs when the device powers on). This vulnerability cannot be patched by Apple because the BootROM is burned into silicon at the factory.
+Uses [palera1n](https://github.com/palera1n/palera1n) to exploit a permanent hardware vulnerability in the BootROM (checkm8). palera1n handles the exploit, PongoOS, kernel patching, and rootful boot. tr4mpass then replaces mobileactivationd and injects the activation record on the jailbroken device.
 
 ```
-DFU Mode -> checkm8 exploit -> load ramdisk -> jailbreak kernel
--> inject activation record -> cleanup Setup.app -> verify
+DFU Mode -> palera1n (checkm8 + PongoOS + rootful boot)
+-> replace mobileactivationd -> inject activation record
+-> cleanup Setup.app -> verify
 ```
 
 ### Path B -- Session Activation (A12 and later)
@@ -219,11 +222,11 @@ DFU Mode -> identity manipulation -> signal detection
 +-------------------------+
 |  Path A    |   Path B   |  Bypass strategies
 +------------+------------+
-| checkm8    | identity   |  Exploit / manipulation
-| jailbreak  | session    |  Activation protocol
+| palera1n   | identity   |  Exploit / manipulation
+| SSH bypass | session    |  Activation protocol
 +------------+------------+
-| DFU protocol | activation record | deletescript |
-+--------------+-------------------+--------------+
+| iproxy | activation record | deletescript       |
++--------+-------------------+--------------------+
 | libusb | libimobiledevice | libplist | OpenSSL  |
 +--------+------------------+---------+----------+
 ```
@@ -236,8 +239,8 @@ The codebase is written in C99 (21 source files, 20 headers). Every file is unde
 |--------|-------------|
 | `src/main.c` | Entry point, CLI args, orchestration |
 | `src/device/` | Device detection (USB + libimobiledevice), chip database (A5-A17) |
-| `src/exploit/` | checkm8 exploit stages, DFU protocol, payload assembly |
-| `src/bypass/` | Path A, Path B, signal detection, deletescript, AFC utils |
+| `src/exploit/` | checkm8 exploit stages, DFU protocol, payload assembly (legacy) |
+| `src/bypass/` | Path A (palera1n), Path B, signal detection, deletescript, AFC utils |
 | `src/activation/` | Activation client, session protocol, record builder |
 | `src/util/` | Logging, plist helpers, USB helpers |
 

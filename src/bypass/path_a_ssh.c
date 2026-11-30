@@ -1,11 +1,15 @@
 /*
  * path_a_ssh.c -- SSH/SCP jailbreak layer for Path A.
  *
- * After the ramdisk boots with dropbear listening on localhost:2222,
- * this module opens an SSH session and runs the commands that remount
- * the rootfs rw, apply AMFI patches, and stage mobileactivationd
- * replacement.  The low-level libssh2 plumbing lives in
- * path_a_ssh_helpers.c; everything here is flow control.
+ * After palera1n boots the device into rootful jailbroken iOS, SSH is
+ * available on port 44 (dropbear), tunneled via iproxy to localhost.
+ *
+ * Since palera1n already handles kernel patching and rootfs is writable
+ * via fakefs, this module only needs to replace mobileactivationd.
+ * The mount and AMFI-patch steps that the old ramdisk path required
+ * are no longer needed.
+ *
+ * The low-level libssh2 plumbing lives in path_a_ssh_helpers.c.
  */
 
 #include "bypass/path_a_internal.h"
@@ -19,11 +23,15 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 
-#define MAD_REMOTE_PATH   "/mnt1/usr/libexec/mobileactivationd"
+/*
+ * palera1n rootful: device boots into the real OS, so paths are at /
+ * (not /mnt1 as in the old ramdisk approach).
+ */
+#define MAD_REMOTE_PATH   "/usr/libexec/mobileactivationd"
 #define MAD_BACKUP_CMD    "cp " MAD_REMOTE_PATH " " MAD_REMOTE_PATH ".bak"
 #define MAD_CHMOD_CMD     "chmod 755 " MAD_REMOTE_PATH
 #define MAD_CHOWN_CMD     "chown 0:0 " MAD_REMOTE_PATH
-#define MAD_VERIFY_CMD    "stat -c '%a %U:%G' " MAD_REMOTE_PATH
+#define MAD_VERIFY_CMD    "stat -f '%Lp %Su:%Sg' " MAD_REMOTE_PATH
 
 static const char *
 env_or(const char *key, const char *fallback)
@@ -51,10 +59,6 @@ ssh_connect_from_env(ssh_sess_t **sess_out)
     return ssh_open(sess_out, host, port, user, pw);
 }
 
-/*
- * run_required -- Execute a remote command and fail if its exit code is
- * non-zero.  The label is logged with the exit status for diagnostics.
- */
 static int
 run_required(ssh_sess_t *sess, const char *label, const char *cmd)
 {
@@ -85,11 +89,20 @@ run_optional(ssh_sess_t *sess, const char *label, const char *cmd)
     return 0;
 }
 
+/*
+ * path_a_jailbreak -- With palera1n, this is a no-op.
+ *
+ * palera1n already handled the checkm8 exploit, PongoOS, kernel
+ * patching, and rootful boot.  The mount + AMFI patch steps that
+ * the old ramdisk path needed are unnecessary: fakefs provides a
+ * writable rootfs and the kernel is already patched.
+ *
+ * Kept as a function so the internal header contract is satisfied.
+ */
 int
 path_a_jailbreak(device_info_t *dev)
 {
     ssh_sess_t *sess = NULL;
-    int rc = -1;
 
     (void)dev;
 
@@ -98,55 +111,19 @@ path_a_jailbreak(device_info_t *dev)
         return -1;
     }
 
-    /*
-     * Remount rootfs read-write.  On apfs-based devices the first call
-     * succeeds; on older hfs ramdisks we fall back.  Only declare
-     * failure if neither variant mounts the partition.
-     */
-    {
-        int apfs_rc = -1;
-        int hfs_rc  = -1;
-        ssh_exec(sess,
-                 "/sbin/mount -u -w -t apfs /dev/disk0s1s1 /mnt1",
-                 &apfs_rc, NULL, 0);
-        if (apfs_rc != 0) {
-            ssh_exec(sess,
-                     "/sbin/mount -u -w -t hfs /dev/disk0s1s1 /mnt1",
-                     &hfs_rc, NULL, 0);
-        }
-        if (apfs_rc != 0 && hfs_rc != 0) {
-            log_error("path_a_ssh: mount: apfs=%d hfs=%d (both failed)",
-                      apfs_rc, hfs_rc);
-            goto done;
-        }
-    }
+    /* Verify rootfs is writable (palera1n fakefs) */
+    run_optional(sess, "rw-check", "touch /tmp/.tr4mpass_rw_check && rm -f /tmp/.tr4mpass_rw_check");
 
-    /*
-     * nvram auto-boot=false is advisory: some ramdisks lack an nvram
-     * helper, so a non-zero exit is logged and ignored.
-     */
-    run_optional(sess, "nvram", "/usr/bin/nvram auto-boot=false");
-
-    /* AMFI patch.  Honours TR4MPASS_JBINIT_PATCHER if set. */
-    {
-        const char *jb = getenv("TR4MPASS_JBINIT_PATCHER");
-        const char *cmd = (jb && *jb)
-            ? jb
-            : "/usr/bin/jbinit --patch-amfi /mnt1/usr/lib/dyld";
-        if (run_required(sess, "amfi-patch", cmd) != 0)
-            goto done;
-    }
-
-    /* Verify mobileactivationd is reachable on disk. */
+    /* Verify mobileactivationd exists on disk */
     if (run_required(sess, "verify-mad",
-                     "ls -la " MAD_REMOTE_PATH) != 0)
-        goto done;
+                     "ls -la " MAD_REMOTE_PATH) != 0) {
+        ssh_close(sess);
+        return -1;
+    }
 
-    rc = 0;
-
-done:
     ssh_close(sess);
-    return rc;
+    log_info("path_a_ssh: device is jailbroken and ready (palera1n)");
+    return 0;
 }
 
 static off_t
@@ -199,6 +176,9 @@ path_a_replace_mobileactivationd(device_info_t *dev)
         goto done;
     if (run_required(sess, "chown-mad", MAD_CHOWN_CMD) != 0)
         goto done;
+
+    /* Kill running mobileactivationd so the patched binary takes over */
+    run_optional(sess, "kill-mad", "killall mobileactivationd");
 
     {
         int exit_code = -1;
