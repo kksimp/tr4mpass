@@ -9,6 +9,7 @@
 #include "tr4mpass.h"
 #include "device/device.h"
 #include "device/usb_dfu.h"
+#include "device/dfu_enter.h"
 #include "device/chip_db.h"
 #include "bypass/bypass.h"
 #include "bypass/path_a.h"
@@ -212,7 +213,7 @@ static void print_module_diagnostics(const device_info_t *dev)
               dev->product_type[0] ? dev->product_type : "(unknown)");
 
     if (!dev->is_dfu_mode)
-        log_error("Both paths require DFU mode. Use ./start.sh or enter DFU manually.");
+        log_error("Both paths require DFU mode. Connect via USB and re-run.");
     else if (dev->cpid == 0)
         log_error("CPID is 0x0000 -- try --cpid to set manually.");
     else if (dev->chip_name[0] == '\0' || strcmp(dev->chip_name, "Unknown") == 0)
@@ -270,9 +271,21 @@ int main(int argc, char *argv[])
         return 1;
     }
     if (detect_device(&dev, &opts) < 0) {
+        /* Not in DFU or normal mode — check recovery before giving up */
+        if (dfu_find_recovery_device()) {
+            printf("[*] Device detected in recovery mode.\n");
+            printf("[*] Guiding to DFU mode...\n");
+            if (dfu_enter_from_recovery() == 0) {
+                memset(&dev, 0, sizeof(dev));
+                if (detect_device(&dev, &opts) == 0)
+                    goto device_ready;
+            }
+        }
         usb_dfu_cleanup();
         return 1;
     }
+device_ready:
+    ;  /* C99: label requires a statement before declarations */
 
     /*
      * Apply CLI overrides for CPID/ECID.  This runs after
@@ -376,6 +389,27 @@ ao_done:
         if (activ_record) plist_free(activ_record);
         cleanup(&dev);
         return arc < 0 ? 1 : arc;
+    }
+
+    /* Auto-enter DFU if device is in normal mode (bypass needs DFU) */
+    if (!dev.is_dfu_mode) {
+        printf("[*] Device is in normal mode — transitioning to DFU.\n");
+        printf("[*] Sending to recovery mode first...\n");
+        if (dfu_enter_from_normal(&dev) != 0) {
+            log_error("Failed to enter DFU mode");
+            cleanup(&dev);
+            return 1;
+        }
+        /* Re-detect device in DFU to read CPID/ECID */
+        device_free(&dev);
+        memset(&dev, 0, sizeof(dev));
+        if (detect_device(&dev, &opts) < 0) {
+            log_error("Device not found in DFU after entry sequence");
+            usb_dfu_cleanup();
+            return 1;
+        }
+        enrich_chip_info(&dev);
+        device_print_info(&dev);
     }
 
     if (opts.rootful)
